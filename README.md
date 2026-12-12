@@ -130,7 +130,9 @@ The production image compiles `src` at build time. `--profile prod` is the VPS s
 
 ## This instance
 
-A push to `main` on [rifkifajarramadhani/github-activity-graph](https://github.com/rifkifajarramadhani/github-activity-graph) runs [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml). The workflow builds `ghcr.io/rifkifajarramadhani/github-activity-graph` at `latest` and at the commit SHA. It then SSHs into the VPS, checks the repo out at that SHA with `git reset --hard`, and runs `deploy/vps/deploy.sh`. Traefik on the shared `edge` network terminates TLS for `github-stats.rifkiramadhani.my.id`.
+A push to `main` on [rifkifajarramadhani/github-activity-graph](https://github.com/rifkifajarramadhani/github-activity-graph) runs [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml). It runs the build and test suite, builds `ghcr.io/rifkifajarramadhani/github-activity-graph` at `latest` and at the commit SHA, and then SSHs into the VPS to check the repo out at that SHA with `git reset --hard` and run `deploy/vps/deploy.sh`. Traefik on the shared `edge` network terminates TLS for `github-stats.rifkiramadhani.my.id`.
+
+Pull requests and pushes to `main` also run [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (build + test) and [`.github/workflows/security.yml`](.github/workflows/security.yml) (`npm audit`, also scheduled weekly).
 
 You can also fire it from Actions → deploy → Run workflow.
 
@@ -143,6 +145,7 @@ Open the repo's Settings, then Secrets and variables, then Actions.
 | `SSH_HOST` | VPS hostname or IP |
 | `SSH_USER` | SSH user |
 | `SSH_KEY` | Private key for that user, the full PEM, including the `BEGIN` / `END` lines |
+| `SSH_HOST_FINGERPRINT` | Trusted SSH host key fingerprint (SHA256) for the VPS, verified before connecting |
 
 `GITHUB_TOKEN` is provided by Actions. The workflow requests `packages: write` so it can push to GHCR. You do not add a PAT for the image push.
 

@@ -28,6 +28,10 @@ services:
       HOST: "0.0.0.0"
       PORT: "3000"
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     networks:
       - edge
     labels:

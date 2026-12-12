@@ -67,7 +67,7 @@ function cubicLengthBound(p1: Point, cp1: Point, cp2: Point, p2: Point): number 
   return (
     Math.hypot(cp1.x - p1.x, cp1.y - p1.y) +
     Math.hypot(cp2.x - cp1.x, cp2.y - cp1.y) +
-    Math.hypot(p2.x - cp2.x, p2.y - p2.y)
+    Math.hypot(p2.x - cp2.x, p2.y - cp2.y)
   );
 }
 
@@ -263,8 +263,8 @@ export function renderGraph(args: {
     .join("");
 
   const lastPointSvg = last
-    ? `<circle cx="${round(last.x)}" cy="${round(last.y)}" r="5" fill="${theme.background}"/>` +
-      `<circle cx="${round(last.x)}" cy="${round(last.y)}" r="3" fill="${theme.point}"/>`
+    ? `<g class="ag-end"><circle cx="${round(last.x)}" cy="${round(last.y)}" r="5" fill="${theme.background}"/>` +
+      `<circle cx="${round(last.x)}" cy="${round(last.y)}" r="3" fill="${theme.point}"/></g>`
     : "";
 
   let peakSvg = "";
@@ -301,18 +301,30 @@ export function renderGraph(args: {
       stroke-linecap: round;
       stroke-linejoin: round;
       stroke-dasharray: ${round(pathLength)};
-      stroke-dashoffset: ${round(pathLength)};
-      animation: ag-draw 1.1s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      animation-name: ag-draw;
+      animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .ag-end {
+      animation-name: ag-show-end;
+      animation-timing-function: step-end;
+    }
+    .ag-line, .ag-end {
+      animation-duration: 1.1s;
     }
     .ag-hit-area { pointer-events: all; }
     .ag-readout { opacity: 0; pointer-events: none; }
     .ag-hit:hover .ag-readout { opacity: 1; }
     svg:has(.ag-hit:hover) .ag-peak { opacity: 0; }
     @keyframes ag-draw {
+      from { stroke-dashoffset: ${pathLength}; }
       to { stroke-dashoffset: 0; }
     }
+    @keyframes ag-show-end {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
     @media (prefers-reduced-motion: reduce) {
-      .ag-line { animation: none; stroke-dashoffset: 0; }
+      .ag-line, .ag-end { animation: none; }
     }
   </style>
   <rect x="0.5" y="0.5" width="${WIDTH - 1}" height="${HEIGHT - 1}" rx="12" fill="${theme.background}" stroke="${border}" stroke-width="1"/>
