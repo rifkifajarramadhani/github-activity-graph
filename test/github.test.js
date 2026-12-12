@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { GitHubApiError, createGitHubClient } from "../dist/github.js";
+import { test } from "bun:test";
+import { GitHubApiError, createGitHubClient } from "../src/github.ts";
 
 function calendarPayload(days) {
   return {

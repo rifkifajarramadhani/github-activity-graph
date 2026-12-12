@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { renderGraph } from "../dist/render.js";
-import { themes } from "../dist/themes.js";
+import { test } from "bun:test";
+import { renderGraph } from "../src/render.ts";
+import { themes } from "../src/themes.ts";
 
 for (const count of [7, 31, 365]) {
   test(`draw-on stroke reaches the final marker over ${count} days`, () => {

@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { serve } from "@hono/node-server";
-import { createApp } from "../dist/app.js";
-import { GitHubApiError } from "../dist/github.js";
+import { test } from "bun:test";
+import { createApp } from "../src/app.ts";
+import { GitHubApiError } from "../src/github.ts";
 
 const SAMPLE_DAYS = [
   { date: "2026-01-01", contributionCount: 2 },
@@ -55,7 +54,7 @@ test("/graph and /streak redact internal error details from public SVGs and priv
   assert.equal(logs.join("\n").includes(sentinel), false);
 });
 
-test("all four routes work over @hono/node-server", async () => {
+test("all four routes work over Bun.serve", async () => {
   const app = createApp({
     readConfig: () => TEST_CONFIG,
     getContributions: async () => ({ days: SAMPLE_DAYS, total: 8 }),
@@ -63,16 +62,12 @@ test("all four routes work over @hono/node-server", async () => {
     isDev: false,
   });
 
-  const server = serve({
+  const server = Bun.serve({
     fetch: app.fetch,
     port: 0,
     hostname: "127.0.0.1",
   });
-
-  await new Promise((resolve) => server.once("listening", resolve));
-  const address = server.address();
-  assert.ok(address && typeof address === "object");
-  const baseUrl = `http://127.0.0.1:${address.port}`;
+  const baseUrl = server.url.origin;
 
   try {
     const health = await fetch(`${baseUrl}/health`);
@@ -101,8 +96,6 @@ test("all four routes work over @hono/node-server", async () => {
     const streakSvg = await streak.text();
     assert.ok(streakSvg.includes("<svg"));
   } finally {
-    await new Promise((resolve, reject) =>
-      server.close((err) => (err ? reject(err) : resolve(undefined))),
-    );
+    await server.stop(true);
   }
 });
