@@ -9,14 +9,14 @@ SVG cards of one GitHub account's contributions, hosted by you, dropped into a p
 
 Two cards. `/graph` is an 840×320 line chart of a recent window. `/streak` is an 840×280 rail over the full account history. It prints the current run, the longest run, the lifetime total, jade ticks on contributing days, and gaps on zeros. Dark cards match GitHub's `#0D1117` README canvas. Light cards match `#FFFFFF`. Visual rules live in `DESIGN.md`.
 
-The server is Hono on Node 20+. It talks to GitHub's GraphQL API and returns `image/svg+xml`.
+The server is Hono on [Bun](https://bun.sh). It talks to GitHub's GraphQL API and returns `image/svg+xml`.
 
 ## Requirements
 
-- Node 20 or newer. Docker images use Node 22.
-- npm. The lockfile is `package-lock.json`.
+- Bun 1.4.5 or newer. The version is pinned by `packageManager` in `package.json`; CI and the Docker images use the same one. Bun is the runtime and the package manager. Node is not needed.
+- The lockfile is `bun.lock`.
 - A GitHub personal access token for the account you want to graph.
-- Docker, if you want compose instead of `npm run dev`.
+- Docker, if you want compose instead of `bun run dev`.
 
 ## GitHub token
 
@@ -59,11 +59,11 @@ Edit `.env`. The file is gitignored.
 | `IMAGE_TAG` | `latest` | Tag for the prod compose image. Actions sets this to the git SHA on deploy. |
 
 ```bash
-npm install
-npm run dev
+bun install
+bun run dev
 ```
 
-That is `tsx watch src/server.ts`. Edits under `src` restart the process.
+That is `bun --watch src/server.ts`. Edits under `src` restart the process. Bun reads `.env` from the repo root on its own, so there is no dotenv step.
 
 - Preview: [http://127.0.0.1:3000](http://127.0.0.1:3000)
 - Graph: [http://127.0.0.1:3000/graph](http://127.0.0.1:3000/graph)
@@ -75,11 +75,20 @@ If `GITHUB_TOKEN` or `GITHUB_USERNAME` is missing, the process still listens. `/
 Production-style local run, no Docker:
 
 ```bash
-npm run build
-npm start
+NODE_ENV=production bun run start
 ```
 
-`npm start` runs `node dist/server.js`. There is no live reload.
+`bun run start` runs `bun src/server.ts`. Bun executes the TypeScript directly, so there is no build step and no `dist/`. There is no live reload.
+
+Checks:
+
+```bash
+bun run typecheck   # tsc --noEmit
+bun run test        # typecheck, then bun test with .env loading disabled
+bun audit --audit-level=moderate
+```
+
+Use `bun run test`, not bare `bun test`. The bare command skips the typecheck and loads your `.env` into the test process.
 
 ## Query parameters
 
@@ -118,7 +127,7 @@ Drop those into `https://github.com/<you>/<you>`, the profile README repo.
 
 ## Docker
 
-Local live reload. Bind-mounts `src`, runs `tsx watch`:
+Local live reload. Bind-mounts `src`, runs `bun --watch`:
 
 ```bash
 docker compose --profile dev up --build
@@ -126,13 +135,13 @@ docker compose --profile dev up --build
 
 The container publishes `127.0.0.1:3000`. Edits under `src` restart the process. `/graph` and `/streak` are served with `Cache-Control: no-store` in development so the browser does not pin an old SVG.
 
-The production image compiles `src` at build time. `--profile prod` is the VPS service behind Traefik. That service joins an external Docker network named `edge`. It will not start on a machine that does not already have that network and a Traefik proxy on it. Use `--profile dev` on a laptop.
+The production image is `oven/bun` on Alpine. It installs production dependencies only, runs `src` directly as the non-root `bun` user, and starts with `--no-env-file`, so the compose `env_file` is its only configuration. On `SIGTERM` the server stops accepting connections and drains in-flight requests before exiting. `--profile prod` is the VPS service behind Traefik. That service joins an external Docker network named `edge`. It will not start on a machine that does not already have that network and a Traefik proxy on it. Use `--profile dev` on a laptop.
 
 ## This instance
 
-A push to `main` on [rifkifajarramadhani/github-activity-graph](https://github.com/rifkifajarramadhani/github-activity-graph) runs [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml). It runs the build and test suite, builds `ghcr.io/rifkifajarramadhani/github-activity-graph` at `latest` and at the commit SHA, and then SSHs into the VPS to check the repo out at that SHA with `git reset --hard` and run `deploy/vps/deploy.sh`. Traefik on the shared `edge` network terminates TLS for `github-stats.rifkiramadhani.my.id`.
+A push to `main` on [rifkifajarramadhani/github-activity-graph](https://github.com/rifkifajarramadhani/github-activity-graph) runs [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml). It runs the typecheck and test suite, builds `ghcr.io/rifkifajarramadhani/github-activity-graph` at `latest` and at the commit SHA, and then SSHs into the VPS to check the repo out at that SHA with `git reset --hard` and run `deploy/vps/deploy.sh`. Traefik on the shared `edge` network terminates TLS for `github-stats.rifkiramadhani.my.id`.
 
-Pull requests and pushes to `main` also run [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (build + test) and [`.github/workflows/security.yml`](.github/workflows/security.yml) (`npm audit`, also scheduled weekly).
+Pull requests and pushes to `main` also run [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (typecheck + test) and [`.github/workflows/security.yml`](.github/workflows/security.yml) (`bun audit`, also scheduled weekly).
 
 You can also fire it from Actions → deploy → Run workflow.
 

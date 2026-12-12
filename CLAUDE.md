@@ -2,7 +2,7 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-**GitHub Activity Graph**: a self-hosted Hono + Node.js service that renders
+**GitHub Activity Graph**: a self-hosted Hono + Bun service that renders
 SVG contribution cards for a single pinned GitHub account
 (`github-stats.rifkiramadhani.my.id`). `/graph` draws an 840×320 smooth line
 chart over a recent window; `/streak` draws an 840×280 day-rail over the full
@@ -36,38 +36,46 @@ rewriting published history.
 
 ## Commands
 
-Node.js 20+ with npm (`package-lock.json` is the only lockfile; never mix in
-bun/pnpm/yarn). Docker and CI run Node 22.
+Bun is both the runtime and the package manager. `packageManager` in
+[package.json](package.json) pins the version (1.4.5) for local, CI
+(`oven-sh/setup-bun` reads it), and the `oven/bun` Docker image. To bump Bun,
+change `packageManager`, `engines.bun`, and both `FROM oven/bun:` lines in the
+[Dockerfile](Dockerfile) together. `bun.lock` is the only lockfile; never mix in npm/pnpm/yarn.
 
 ```bash
-npm run dev                               # tsx watch src/server.ts
-npm run build                             # tsc -> dist/
-npm start                                 # node dist/server.js
-npm test                                  # npm run build && node --test test/*.test.js
-npm audit --audit-level=moderate          # security audit matching CI
+bun install                               # CI uses --frozen-lockfile
+bun run dev                               # bun --watch src/server.ts
+bun run start                             # bun src/server.ts (no build step, no dist/)
+bun run typecheck                         # tsc, noEmit
+bun run test                              # typecheck + bun --no-env-file test
+bun audit --audit-level=moderate          # security audit matching CI
 docker compose --profile dev up --build   # local containerized live reload
 ```
 
-Tests run against compiled JS in `dist/`, not TypeScript sources directly.
-Always run `npm run build` before invoking `node --test` on a single file:
+Tests import the TypeScript sources directly (`../src/*.ts`) with `bun:test`.
+Use `bun run test`, never bare `bun test`: the bare command skips `tsc` and
+auto-loads `.env` into the test process. For a single file or pattern:
 
 ```bash
-npm run build && node --test test/github.test.js
-npm run build && node --test --test-name-pattern="cooldown" test/github.test.js
+bun --no-env-file test ./test/github.test.js
+bun --no-env-file test --test-name-pattern="cooldown" ./test/github.test.js
 ```
 
 ## Module boundaries and TypeScript ESM rules
 
-The runtime is intentionally small and dependency-light (`hono`,
-`@hono/node-server`, `dotenv`):
+The runtime is intentionally small: `hono` is the only production dependency.
 
-- [src/server.ts](src/server.ts) loads `.env` via `dotenv/config` and starts
-  `@hono/node-server`. Keep HTTP logic out of this file.
+- [src/server.ts](src/server.ts) starts `Bun.serve` (Bun loads `.env` itself)
+  and installs a `SIGTERM`/`SIGINT` drain via `server.stop()`. Keep HTTP logic
+  out of this file. Keep its explicit `idleTimeout`: Bun's 10s default resets
+  connections whose handler has not written yet, which a cold `/streak`
+  (`createdAt` + batched history + per-year fallback, each with a 10s timeout)
+  can exceed.
 - [src/app.ts](src/app.ts) exports `createApp(deps)` and `readConfig()`. All
   external dependencies (`readConfig`, `getContributions`,
   `getContributionHistory`, `isDev`, `logError`) are injectable so
-  [test/app.test.js](test/app.test.js) exercises the real Hono router and
-  `@hono/node-server` without touching GitHub or `process.env`.
+  [test/app.test.js](test/app.test.js) exercises the real Hono router over
+  `Bun.serve` without touching GitHub or `process.env`.
 - [src/github.ts](src/github.ts) exports `createGitHubClient(options)` with
   injectable `fetch`, `now`, TTL, cooldown, and timeout, plus module-level
   wrappers (`getContributions`, `getContributionHistory`) over a default
@@ -77,11 +85,12 @@ The runtime is intentionally small and dependency-light (`hono`,
   [src/themes.ts](src/themes.ts), and [src/svg.ts](src/svg.ts) are pure modules
   with no I/O or environment access.
 
-[tsconfig.json](tsconfig.json) sets `module: "Node16"`,
-`moduleResolution: "Node16"`, `strict: true`, `verbatimModuleSyntax: true`,
-`isolatedModules: true`, and `noEmitOnError: true`. Every relative import in
-`src/*.ts` must use an explicit `.js` extension (e.g., `./github.js`) and
-`import type` for type-only imports.
+[tsconfig.json](tsconfig.json) is typecheck-only (`noEmit: true`) with
+`module: "Preserve"`, `moduleResolution: "bundler"`, `types: ["bun"]`,
+`strict: true`, `verbatimModuleSyntax: true`, and `isolatedModules: true`.
+Every relative import in `src/*.ts` keeps an explicit `.js` extension (e.g.,
+`./github.js`; Bun resolves it to the `.ts` file) and uses `import type` for
+type-only imports.
 
 ## Single-account security and error redaction
 
@@ -153,12 +162,15 @@ Follow [DESIGN.md](DESIGN.md) as the visual source of truth:
 
 ## Docker and CI/CD deployment
 
-- [Dockerfile](Dockerfile) has three targets: `build`, `dev`, and `production`
-  (runs as `USER node`, installs with `npm ci --omit=dev`).
+- [Dockerfile](Dockerfile) is based on `oven/bun:<version>-alpine` with targets
+  `dev` (`bun --watch` over the bind-mounted `src/`),
+  `production-dependencies` (`bun install --frozen-lockfile --production`), and
+  `production` (copies `src/` with no compile step, runs as `USER bun`, starts
+  with `bun --no-env-file src/server.ts`).
 - [docker-compose.yml](docker-compose.yml) defines `dev` (local `127.0.0.1:3000`)
   and `prod` (`ghcr.io/rifkifajarramadhani/github-activity-graph:${IMAGE_TAG:-latest}`,
   hardened with `no-new-privileges:true` and `cap_drop: [ALL]`, Traefik labels
-  for `github-stats.rifkiramadhani.my.id`, external `edge` network, Node
+  for `github-stats.rifkiramadhani.my.id`, external `edge` network, `bun -e`
   `fetch('/health')` healthcheck). Do not expect `--profile prod` to boot on a
   machine without the external `edge` network and Traefik.
 - [.github/workflows/deploy.yml](.github/workflows/deploy.yml) runs on push to
@@ -171,4 +183,4 @@ Follow [DESIGN.md](DESIGN.md) as the visual source of truth:
 
 ## Do not hand-edit
 
-`dist/`, `node_modules/`.
+`node_modules/`, and `bun.lock` (change it only via `bun install`/`add`/`remove`).

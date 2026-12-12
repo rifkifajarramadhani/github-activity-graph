@@ -32,12 +32,15 @@ allowing agent-specific instructions to drift.
 
 ## Repository Structure
 
-This is a single-package Node.js ESM TypeScript project (`"type": "module"`).
-`package-lock.json` is the only package-manager lockfile.
+This is a single-package Bun + TypeScript ESM project (`"type": "module"`).
+Bun runs `src/*.ts` directly: there is no compile step and no `dist/`. `bun.lock`
+is the only package-manager lockfile, and `packageManager` in `package.json`
+pins the Bun version used locally, in CI, and in the Docker image.
 
-- `src/server.ts`: process entrypoint that loads `.env` via `dotenv/config`,
-  warns when credentials are missing, and serves `createApp()` with
-  `@hono/node-server`.
+- `src/server.ts`: process entrypoint that relies on Bun's automatic `.env`
+  loading, warns when credentials are missing, serves `createApp()` with
+  `Bun.serve` (explicit `idleTimeout`), and drains in-flight requests on
+  `SIGTERM`/`SIGINT`.
 - `src/app.ts`: Hono application factory (`createApp`), environment config
   reader (`readConfig`), query-parameter parsing and clamping, SVG response
   headers, and sanitized error logging (`formatSanitizedError`).
@@ -57,40 +60,44 @@ This is a single-package Node.js ESM TypeScript project (`"type": "module"`).
 - `src/themes.ts`: `dark` and `light` card palettes and `themeFromQuery()`.
 - `src/svg.ts`: shared XML escaping (`escapeXml`), coordinate rounding, and
   date/count formatting helpers.
-- `test/`: Node built-in test runner suites (`app.test.js`, `github.test.js`,
-  `render.test.js`) importing compiled output from `dist/`.
-- `Dockerfile` and `docker-compose.yml`: multi-stage Node 22 Alpine image with
-  `dev` (bind-mounted `tsx watch`) and `prod` (hardened non-root container
+- `test/`: `bun:test` suites (`app.test.js`, `github.test.js`,
+  `render.test.js`) importing the TypeScript sources in `src/` directly.
+- `Dockerfile` and `docker-compose.yml`: multi-stage `oven/bun` Alpine image with
+  `dev` (bind-mounted `bun --watch`) and `prod` (hardened non-root container
   behind Traefik on the external `edge` network) profiles.
 - `deploy/vps/deploy.sh`: VPS rollout script validating the checked-out commit
   SHA and running `docker rollout activity-graph-prod`.
 - `.github/workflows/`: CI (`ci.yml`), weekly and PR dependency auditing
   (`security.yml`), and main-branch build/GHCR push/VPS deploy (`deploy.yml`).
 
-TypeScript uses `strict: true`, `module: "Node16"`, `moduleResolution: "Node16"`,
-`verbatimModuleSyntax: true`, `isolatedModules: true`, and `noEmitOnError: true`.
-Use explicit `.js` extensions on all relative imports inside `src/` (for
-example, `import { computeStreak } from "./streak.js";`).
+`tsc` is a typecheck only (`noEmit: true`) with `strict: true`,
+`module: "Preserve"`, `moduleResolution: "bundler"`, `types: ["bun"]`,
+`verbatimModuleSyntax: true`, and `isolatedModules: true`. Keep explicit `.js`
+extensions on all relative imports inside `src/` (for example,
+`import { computeStreak } from "./streak.js";`); Bun and bundler resolution map
+them to the `.ts` sources. Use `import type` for type-only imports.
 
 ## Commands and Local Workflows
 
-Use npm for installs and scripts. Do not introduce Bun, pnpm, or Yarn lockfiles.
-Local development requires Node 20+; Docker and CI run Node 22.
+Use Bun for installs, scripts, and the runtime. Do not introduce npm, pnpm, or
+Yarn lockfiles. Local development requires Bun 1.4.5+ (see `packageManager`).
 
 ```bash
-npm install                               # install dependencies
-npm run dev                               # tsx watch src/server.ts (live reload)
-npm run build                             # compile src/ to dist/ via tsc
-npm start                                 # run compiled node dist/server.js
-npm test                                  # npm run build && node --test test/*.test.js
-npm audit --audit-level=moderate          # dependency security audit (matches CI)
+bun install                               # install dependencies (CI: --frozen-lockfile)
+bun run dev                               # bun --watch src/server.ts (live reload)
+bun run start                             # bun src/server.ts (no build step)
+bun run typecheck                         # tsc (noEmit)
+bun run test                              # typecheck + bun --no-env-file test
+bun audit --audit-level=moderate          # dependency security audit (matches CI)
 ```
 
-Run a focused test file or pattern after building:
+Use `bun run test`, not bare `bun test`: the bare command skips the typecheck
+and auto-loads `.env`, which can leak a real `GITHUB_TOKEN` into tests. Run a
+focused test file or pattern with `.env` loading disabled:
 
 ```bash
-npm run build && node --test test/github.test.js
-npm run build && node --test --test-name-pattern="rate-limit" test/github.test.js
+bun --no-env-file test ./test/github.test.js
+bun --no-env-file test --test-name-pattern="rate-limit" ./test/github.test.js
 ```
 
 Docker development runs with:
@@ -110,7 +117,17 @@ laptop.
 ### Single-Account Pinning, Environment, and HTTP Layer (`src/app.ts`, `src/server.ts`)
 
 - Environment variables live in the repository-root `.env` (gitignored; start
-  from `.env.example`). `src/server.ts` loads `.env` via `dotenv/config`.
+  from `.env.example`). Bun loads `.env` automatically at startup; there is no
+  dotenv dependency. Tests and the production container run with
+  `--no-env-file`, so only explicit environment reaches them.
+- `Bun.serve` resets any connection idle for `idleTimeout` seconds (Bun's
+  default is 10), including requests whose handler is still awaiting GitHub
+  and has not written a byte. Keep `IDLE_TIMEOUT_SECONDS` in `src/server.ts`
+  well above the cold `/streak` path (`createdAt` query + batched history +
+  optional per-year fallback, each bounded by the 10s request timeout).
+- Keep the `SIGTERM`/`SIGINT` handler in `src/server.ts`: as container PID 1
+  the runtime has no default signal handling, and `docker rollout` relies on
+  the old container draining and exiting cleanly.
 - `GITHUB_USERNAME` and `GITHUB_TOKEN` are read only from server config. Never
   accept a username or token from query parameters or headers.
 - Missing `GITHUB_TOKEN` or `GITHUB_USERNAME` must not crash startup. `/health`
@@ -210,8 +227,8 @@ Preserve these constraints on every UI or SVG change:
 
 Do not hand-edit:
 
-- `dist/` (compiled TypeScript output from `npm run build`, gitignored);
-- `node_modules/`.
+- `node_modules/`;
+- `bun.lock` (change it only through `bun install`/`bun add`/`bun remove`).
 
 Never commit `.env`, `.playwright-mcp/`, or ad-hoc scratch captures.
 
@@ -219,15 +236,15 @@ Never commit `.env`, `.playwright-mcp/`, or ad-hoc scratch captures.
 
 Write strict TypeScript with clear naming, small focused functions, and explicit
 error handling. Avoid `any`, keep domain and rendering logic independently
-testable, and add tests in `test/*.test.js` using `node:test` and
-`node:assert/strict`.
+testable, and add tests in `test/*.test.js` using `bun:test` and
+`node:assert/strict`, importing from `../src/*.ts`.
 
 Validation should be proportional to the change:
 
-- run focused tests while iterating (`npm run build && node --test test/<file>.test.js`);
-- run `npm test` (full TypeScript build + entire test suite) before committing
-  code changes;
-- run `npm audit --audit-level=moderate` when adding, removing, or upgrading
+- run focused tests while iterating (`bun --no-env-file test ./test/<file>.test.js`);
+- run `bun run test` (typecheck + entire test suite) before committing code
+  changes;
+- run `bun audit --audit-level=moderate` when adding, removing, or upgrading
   dependencies;
 - visually verify `/`, `/graph`, and `/streak` (dark and light themes,
   `hide_border=true`, 31/90/365 day windows, `prefers-reduced-motion`, and
@@ -240,7 +257,7 @@ Validation should be proportional to the change:
 Never commit `.env`, `GITHUB_TOKEN`, SSH keys, or credentials. Keep GitHub
 Actions workflow `uses:` references pinned to full 40-character commit SHAs
 (matching `.github/workflows/*.yml`). Preserve container hardening in
-`Dockerfile` and `docker-compose.yml` (`USER node`, `no-new-privileges:true`,
+`Dockerfile` and `docker-compose.yml` (`USER bun`, `no-new-privileges:true`,
 `cap_drop: [ALL]`), and preserve SHA verification in `deploy/vps/deploy.sh`.
 
 ### Checkpoint commit workflow
@@ -264,8 +281,8 @@ A one-step change needs one checkpoint.
 For each checkpoint, in order:
 
 1. Implement one logical change with its required tests and documentation.
-2. Run the focused checks and fix failures. Use `npm test` (or affected
-   `node --test` files after `npm run build`) for code, visual verification for
+2. Run the focused checks and fix failures. Use `bun run test` (or affected
+   files via `bun --no-env-file test ./test/<file>.test.js`) for code, visual verification for
    SVG/preview changes, and diff review and link verification for docs-only
    changes.
 3. Stage only the checkpoint's files or hunks with `git add <paths>` or
